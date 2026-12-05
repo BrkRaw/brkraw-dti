@@ -344,3 +344,113 @@ def compute_rd(evals: np.ndarray) -> np.ndarray:
 def compute_trace(evals: np.ndarray) -> np.ndarray:
     """Compute Trace (sum of eigenvalues)."""
     return np.sum(evals, axis=-1)
+
+
+def _unit_rows(arr: np.ndarray) -> np.ndarray:
+    """Normalise each row; zero rows stay zero."""
+    arr = np.asarray(arr, dtype=float)
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    safe = np.where(norms > 0, norms, 1.0)
+    return np.where(norms > 0, arr / safe, 0.0)
+
+
+def _unit_columns(m: np.ndarray) -> np.ndarray:
+    m = np.asarray(m, dtype=float)[:3, :3]
+    norms = np.linalg.norm(m, axis=0, keepdims=True)
+    return m / np.where(norms > 0, norms, 1.0)
+
+
+def gradients_to_voxel_frame(
+    bvecs: np.ndarray,
+    grad_orient: Any,
+    scanner_affine: Any,
+    file_affine: Any,
+    bmat_mag: Any = None,
+    bvals: Any = None,
+) -> np.ndarray:
+    """Convert gradient-frame (read/phase/slice) vectors to the NIfTI voxel frame (FSL).
+
+    bvec = F @ A_s.T @ diag(1,-1,1) @ G.T @ g_rps, renormalised, with
+    F = diag(-1,1,1) when the file affine has a positive determinant, else identity.
+    When ``bmat_mag`` (one 3x3 PVM_DwBMatMag per volume) is given, the rule's magnet-frame
+    vectors are cross-checked against its principal eigenvectors over volumes with b > 100;
+    a mean |cos| below 0.99 logs a warning and the eigenvectors are used instead.
+    Raises ValueError when G or an affine cannot be used; callers fall back.
+    """
+    g_rps = np.asarray(bvecs, dtype=float)
+    if g_rps.ndim != 2 or g_rps.shape[1] != 3:
+        raise ValueError("bvecs must have shape (N, 3)")
+    G = np.asarray(grad_orient, dtype=float).reshape(-1)
+    if G.size < 9:
+        raise ValueError("gradient orientation needs 9 values")
+    G = G[:9].reshape(3, 3)
+    a_s = _unit_columns(np.asarray(scanner_affine, dtype=float))
+    a_f = _unit_columns(np.asarray(file_affine, dtype=float))
+    if not (np.all(np.isfinite(G)) and np.all(np.isfinite(a_s)) and np.all(np.isfinite(a_f))):
+        raise ValueError("non-finite orientation values")
+    flip = np.diag([-1.0, 1.0, 1.0]) if np.linalg.det(a_f) > 0 else np.eye(3)
+
+    # magnet-frame vectors: diag(-1,1,1) @ G.T @ g
+    g_mag = (np.diag([-1.0, 1.0, 1.0]) @ G.T @ g_rps.T).T
+
+    if bmat_mag is not None and bvals is not None:
+        try:
+            bm = np.asarray(bmat_mag, dtype=float)
+            bv = np.asarray(bvals, dtype=float).reshape(-1)
+            n = g_mag.shape[0]
+            if bm.size == n * 9 and bv.size == n:
+                bm = bm.reshape(n, 3, 3)
+                sel = bv > 100
+                if np.any(sel):
+                    eig = np.zeros((n, 3))
+                    for i in np.nonzero(sel)[0]:
+                        _, v = np.linalg.eigh((bm[i] + bm[i].T) / 2.0)
+                        eig[i] = v[:, -1]
+                    ref = _unit_rows(g_mag)
+                    dots = np.sum(ref * eig, axis=1)
+                    mean_cos = float(np.mean(np.abs(dots[sel])))
+                    if mean_cos < 0.99:
+                        logger.warning(
+                            "PVM_DwBMatMag disagrees with PVM_DwGradVec (mean |cos| %.3f); "
+                            "using the PVM_DwBMatMag principal directions for the bvecs.",
+                            mean_cos,
+                        )
+                        sign = np.where(dots < 0, -1.0, 1.0)[:, None]
+                        g_mag = np.where(sel[:, None], eig * sign, g_mag)
+        except Exception as exc:
+            logger.warning("PVM_DwBMatMag cross-check skipped (%s)", exc)
+
+    out = (flip @ a_s.T @ np.diag([-1.0, -1.0, 1.0]) @ _unit_rows(g_mag).T).T
+    return _unit_rows(out)
+
+
+def read_gradient_frame(
+    scan: Any, reco_id: Any
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]:
+    """Read (G, scanner affine, PVM_DwBMatMag) from a scan; each None when unavailable."""
+    method = getattr(scan, "method", None)
+    G = None
+    try:
+        raw = np.asarray(getattr(method, "PVM_SPackArrGradOrient"), dtype=float).reshape(-1)
+        if raw.size >= 9:
+            G = raw[:9].reshape(3, 3)
+    except Exception:
+        G = None
+    a_s = None
+    try:
+        aff = scan.get_affine(reco_id, space="scanner")
+        if isinstance(aff, (tuple, list)):
+            aff = aff[0]
+        a_s = np.asarray(aff, dtype=float)
+        if a_s.shape != (4, 4):
+            a_s = None
+    except Exception:
+        a_s = None
+    bmat = None
+    try:
+        raw = getattr(method, "PVM_DwBMatMag", None)
+        if raw is not None:
+            bmat = np.asarray(raw, dtype=float)
+    except Exception:
+        bmat = None
+    return G, a_s, bmat

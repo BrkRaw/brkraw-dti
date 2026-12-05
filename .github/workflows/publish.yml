@@ -67,7 +67,7 @@ jobs:
       contents: write
     environment:
       name: ${{ inputs.target || 'pypi' }}
-      url: https://${{ (inputs.target == 'pypi' || github.event_name == 'release') && 'pypi.org' || 'test.pypi.org' }}/p/brkraw-sordino
+      url: https://${{ (inputs.target == 'pypi' || github.event_name == 'release') && 'pypi.org' || 'test.pypi.org' }}/p/brkraw-dti
     steps:
       - uses: actions/download-artifact@v4
         with:
