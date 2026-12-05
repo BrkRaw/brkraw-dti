@@ -6,7 +6,7 @@ This hook adds **Diffusion Tensor Imaging (DTI)** support to **BrkRaw**, providi
 
 ### 1. DTI Conversion
 - Automatically exports .bval and .bvec files (FSL format) alongside the converted NIfTI image.
-- Correctly reorients diffusion gradient vectors (bvecs) from the logical acquisition frame to the image frame (RAS+) using the affine.
+- bvecs are written in the NIfTI voxel frame (FSL convention), reoriented from the gradient (read/phase/slice) frame using the image geometry. Data converted with 0.1.0 has wrong bvecs for most slice orientations: re-convert it.
 
 ### 2. DTI Viewer & Quality Control
 - Adds a dedicated **DTI** tab to the BrkRaw Viewer.
